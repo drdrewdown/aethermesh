@@ -1,0 +1,23 @@
+[Unit]
+Description=AetherMesh — LAN & Tailnet Command Deck (low-priority)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@PROJECT_DIR@
+Environment=AETHERMESH_HOST=127.0.0.1
+Environment=AETHERMESH_PORT=7742
+ExecStart=/usr/bin/bun run @PROJECT_DIR@/server/index.ts
+Restart=on-failure
+RestartSec=5
+
+# Low-priority resource guardrails so primary workstation workloads always get priority
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=15%
+MemoryHigh=128M
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target
