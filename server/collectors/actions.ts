@@ -13,6 +13,8 @@ const DEFAULT_PROBE_PORTS: Array<{
   port: number;
   service: string;
   protocol: string;
+  path?: string;
+  healthPath?: string;
 }> = [
   { port: 22, service: "SSH", protocol: "ssh" },
   { port: 80, service: "HTTP", protocol: "http" },
@@ -20,11 +22,22 @@ const DEFAULT_PROBE_PORTS: Array<{
   { port: 554, service: "RTSP Camera", protocol: "rtsp" },
   { port: 3000, service: "Web App", protocol: "http" },
   { port: 5000, service: "Web Service", protocol: "http" },
+  { port: 6767, service: "Bazarr", protocol: "http" },
   { port: 7742, service: "AetherMesh", protocol: "http" },
-  { port: 8000, service: "HTTP Alt", protocol: "http" },
-  { port: 8080, service: "Web UI", protocol: "http" },
+  { port: 7878, service: "Radarr", protocol: "http", healthPath: "/ping" },
+  { port: 8000, service: "HTTP Service", protocol: "http" },
+  { port: 8080, service: "Web UI / SABnzbd", protocol: "http", healthPath: "/api?mode=version" },
+  { port: 8085, service: "Download UI", protocol: "http" },
+  { port: 8096, service: "Jellyfin", protocol: "http" },
+  { port: 8123, service: "Home Assistant", protocol: "http" },
+  { port: 8181, service: "Tautulli", protocol: "http", healthPath: "/status" },
   { port: 8443, service: "HTTPS Alt", protocol: "https" },
+  { port: 8686, service: "Lidarr", protocol: "http", healthPath: "/ping" },
+  { port: 8989, service: "Sonarr", protocol: "http", healthPath: "/ping" },
   { port: 9000, service: "Service UI", protocol: "http" },
+  { port: 9090, service: "Metrics UI", protocol: "http" },
+  { port: 9696, service: "Prowlarr", protocol: "http", healthPath: "/ping" },
+  { port: 32400, service: "Plex", protocol: "http", path: "/web", healthPath: "/identity" },
 ];
 
 export async function pingIcmpQuick(
@@ -191,21 +204,33 @@ export async function probePorts(
   try {
     const results = await Promise.all(
       specs.map(async (spec) => {
-        const isOpen = await checkTcpPort(ip, spec.port, 450);
+        const isOpen = await checkTcpPort(ip, spec.port, 420);
         if (!isOpen) return null;
+        const suffix = spec.path ?? "";
         let suggestedUrl: string | undefined;
         if (spec.protocol === "http") {
-          suggestedUrl = spec.port === 80 ? `http://${ip}` : `http://${ip}:${spec.port}`;
+          suggestedUrl =
+            spec.port === 80
+              ? `http://${ip}${suffix}`
+              : `http://${ip}:${spec.port}${suffix}`;
         } else if (spec.protocol === "https") {
-          suggestedUrl = spec.port === 443 ? `https://${ip}` : `https://${ip}:${spec.port}`;
+          suggestedUrl =
+            spec.port === 443
+              ? `https://${ip}${suffix}`
+              : `https://${ip}:${spec.port}${suffix}`;
         } else if (spec.protocol === "rtsp") {
           suggestedUrl = `rtsp://${ip}:${spec.port}`;
         }
+        const suggestedHealthUrl =
+          spec.healthPath && (spec.protocol === "http" || spec.protocol === "https")
+            ? `${spec.protocol}://${ip}:${spec.port}${spec.healthPath}`
+            : undefined;
         const entry: PortProbeEntry = {
           port: spec.port,
           service: spec.service,
           protocol: spec.protocol,
           suggestedUrl,
+          ...(suggestedHealthUrl ? { suggestedHealthUrl } : {}),
         };
         return entry;
       }),

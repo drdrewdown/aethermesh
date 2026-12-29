@@ -40,6 +40,16 @@ export const MobileBottomBar = React.memo(function MobileBottomBar({
       </button>
       <button
         type="button"
+        className={`sl-mob-btn${viewMode === "tools" ? " active" : ""}`}
+        onClick={() => {
+          onChangeView("tools");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+      >
+        Tools
+      </button>
+      <button
+        type="button"
         className={`sl-mob-btn${demoMode ? " active" : ""}`}
         onClick={onToggleMask}
       >

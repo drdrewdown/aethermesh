@@ -10,8 +10,11 @@ Built as a single lightweight **Bun** process (zero external runtime dependencie
 - **Mesh Scope Hero**: Host core vitals + NIC sysfs link info, live router WAN throughput dual-trace sparkline & AiMesh client balance, RF Signal Watch, interactive topology constellation, Peer Pulse, and full-height clickable event log.
 - **Full-Viewport Interactive Tactical Atlas**: Pan/zoom canvas, drag-and-pin spatial layout saved in SQLite (`AUTO-ORBIT` reset), 3 visual lenses (`TOPOLOGY` / `RF HEAT` / `LATENCY`), full hop-path highlighting, spotlight isolation pills, and a cross-linked **RF Scatter (RSSI dBm vs. PHY Mbps)** HUD rail.
 - **Optional ASUSWRT / AiMesh Link**: Local read-only multi-hook integration for exact Wired vs `2.4G`/`5G`/`5G-2`/`6G`, RSSI `dBm`, PHY link speed, Main vs satellite mesh placement, router CPU/RAM, and WAN byte counters. Credentials are stored locally at `data/router.json` (`0600`) and gitignored.
-- **Adaptive Role Deck & Inspector**: Role / Mesh / Band / Signal grouping, RF Lens filter bar, inline Quick-Ping, Wake-on-LAN, port probe with 1-click bookmark pinning, Service Launchpad, live Ping Oscilloscope, Watchtower trust baseline, and smart Tailscale↔LAN duplicate deduplication + manual merge/unlink.
-- **Privacy / Demo Mode (`?demo=1`)**: Deterministically redacts hostnames, IPs, MACs, MagicDNS, endpoints, and router node aliases for safe sharing.
+- **Adaptive Role Deck & Inspector**: Role / Mesh / Band / Signal grouping, RF Lens filter bar, inline Quick-Ping, Wake-on-LAN, port probe with 1-click monitor/bookmark pinning, Service Launchpad, live Ping Oscilloscope, Watchtower trust baseline, and smart Tailscale↔LAN duplicate deduplication + manual merge/unlink.
+- **Service Health Monitor & Launchpad**: Add local web services (with generic homelab port presets and optional separate internal health URLs) stored exclusively in gitignored SQLite (`data/aethermesh.db`) with live HTTP/TCP status, latency sparklines, uptime %, and demand-driven checks that pause when idle.
+- **On-Demand Cloudflare Speedtest**: Manual single-flight WAN benchmark (Download/Upload Mbps, idle & loaded RTT, jitter, bufferbloat grade `A+`–`F`, and SQLite history chart) triggered only on user click.
+- **Multi-Vantage Trippy Traceroute**: Hop-by-hop visual latency ladder powered by `trip -m json` across ICMP/UDP/TCP with bottleneck highlighting, plus optional user-configured SSH / Tailscale SSH vantage hosts for side-by-side route comparisons.
+- **Privacy / Demo Mode (`?demo=1`)**: Deterministically redacts hostnames, IPs, MACs, MagicDNS, endpoints, custom services, remote trace vantages, and router node aliases for safe sharing.
 
 ## Stack
 - **Backend**: Bun (`Bun.serve()`, `bun:sqlite`, `Bun.spawn()`, `node:dgram`, `node:net`)

@@ -3,7 +3,12 @@ import type {
   AetherMeshSnapshot,
   DeviceOverridePatch,
   DeviceRecord,
+  MonitoredService,
+  MonitoredServiceInput,
   RouterConfigInput,
+  TraceVantageInput,
+  TrippyTraceRequest,
+  TrippyTraceResult,
 } from "../../shared/types.ts";
 import { AtlasView } from "./components/AtlasView.tsx";
 import { DeviceDeck, type DeckGroupBy } from "./components/DeviceDeck.tsx";
@@ -15,19 +20,31 @@ import { NetworkHorizonHud } from "./components/NetworkHorizonHud.tsx";
 import { RfBandBar, type RfQuickFilter } from "./components/RfBandBar.tsx";
 import { RouterLinkModal } from "./components/RouterLinkModal.tsx";
 import { ServiceLaunchpad } from "./components/ServiceLaunchpad.tsx";
+import { ServiceModal } from "./components/ServiceModal.tsx";
+import { ToolsView } from "./components/ToolsView.tsx";
 import { TopBar, type ViewMode } from "./components/TopBar.tsx";
+import { VantageModal } from "./components/VantageModal.tsx";
 import { WeatherStrip } from "./components/WeatherStrip.tsx";
 import {
+  checkServicesApi,
   clearRouterConfig,
+  createServiceApi,
+  createVantageApi,
+  deleteServiceApi,
+  deleteVantageApi,
   fetchSnapshot,
   mergeDevicesApi,
   pingDevice,
   resetAtlasLayoutApi,
+  runSpeedtestApi,
+  runTraceApi,
   saveDeviceOverride,
   saveRouterConfig,
+  testVantageApi,
   triggerLanScan,
   trustAllDevices,
   unlinkDeviceApi,
+  updateServiceApi,
 } from "./lib/api.ts";
 import { setTheme, theme, type ThemeId } from "./theme.ts";
 
@@ -54,6 +71,11 @@ export default function App(): React.JSX.Element {
   const [pulseDeviceId, setPulseDeviceId] = useState<string | null>(null);
   const [scanningLocal, setScanningLocal] = useState(false);
   const [routerModalOpen, setRouterModalOpen] = useState(false);
+  const [serviceModalOpen, setServiceModalOpen] = useState(false);
+  const [editingService, setEditingService] = useState<MonitoredService | null>(null);
+  const [checkingServices, setCheckingServices] = useState(false);
+  const [vantageModalOpen, setVantageModalOpen] = useState(false);
+  const [pendingTraceTarget, setPendingTraceTarget] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
 
@@ -251,6 +273,127 @@ export default function App(): React.JSX.Element {
     }
   }, [demoMode, showToast]);
 
+  const handleSaveService = useCallback(
+    async (
+      input: MonitoredServiceInput,
+      existingId?: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const res = existingId
+        ? await updateServiceApi(existingId, input, demoMode)
+        : await createServiceApi(input, demoMode);
+      if (res.ok && res.snapshot) {
+        setSnapshot(res.snapshot);
+        showToast(existingId ? `Updated ${input.name}` : `Monitoring ${input.name}`);
+      }
+      return { ok: res.ok, error: res.error };
+    },
+    [demoMode, showToast],
+  );
+
+  const handleDeleteService = useCallback(
+    async (id: string) => {
+      try {
+        const res = await deleteServiceApi(id, demoMode);
+        setSnapshot(res.snapshot);
+        showToast("Removed monitored service");
+      } catch {
+        showToast("Failed to delete service");
+      }
+    },
+    [demoMode, showToast],
+  );
+
+  const handleCheckServices = useCallback(async () => {
+    setCheckingServices(true);
+    try {
+      const res = await checkServicesApi(demoMode);
+      setSnapshot(res.snapshot);
+      showToast("Service health checks complete");
+    } catch {
+      showToast("Failed to check services");
+    } finally {
+      setCheckingServices(false);
+    }
+  }, [demoMode, showToast]);
+
+  const handleMonitorFromInspector = useCallback(
+    async (input: MonitoredServiceInput) => {
+      const res = await createServiceApi(input, demoMode);
+      if (res.ok && res.snapshot) {
+        setSnapshot(res.snapshot);
+        showToast(`Monitoring ${input.name}`);
+      } else {
+        showToast(res.error || "Failed to add service");
+      }
+    },
+    [demoMode, showToast],
+  );
+
+  const handleRunSpeedtest = useCallback(async () => {
+    try {
+      const res = await runSpeedtestApi();
+      if (!res.ok) {
+        showToast(res.error || "Speedtest unavailable");
+        return;
+      }
+      if (res.started) showToast("Cloudflare speedtest started");
+    } catch {
+      showToast("Failed to start speedtest");
+    }
+  }, [showToast]);
+
+  const handleAddVantage = useCallback(
+    async (input: TraceVantageInput): Promise<{ ok: boolean; error?: string }> => {
+      const res = await createVantageApi(input, demoMode);
+      if (res.ok && res.snapshot) {
+        setSnapshot(res.snapshot);
+        showToast(`Added vantage ${input.label}`);
+      }
+      return { ok: res.ok, error: res.error };
+    },
+    [demoMode, showToast],
+  );
+
+  const handleDeleteVantage = useCallback(
+    async (id: string) => {
+      try {
+        const res = await deleteVantageApi(id, demoMode);
+        setSnapshot(res.snapshot);
+        showToast("Removed vantage host");
+      } catch {
+        showToast("Failed to delete vantage");
+      }
+    },
+    [demoMode, showToast],
+  );
+
+  const handleTestVantage = useCallback(async (id: string) => {
+    return testVantageApi(id);
+  }, []);
+
+  const handleRunTrace = useCallback(
+    async (req: TrippyTraceRequest): Promise<TrippyTraceResult[] | null> => {
+      try {
+        const res = await runTraceApi(req, demoMode);
+        if (!res.ok || !res.results) {
+          showToast(res.error || "Trace failed");
+          return null;
+        }
+        return res.results;
+      } catch {
+        showToast("Trace request failed");
+        return null;
+      }
+    },
+    [demoMode, showToast],
+  );
+
+  const handleTraceFromInspector = useCallback((target: string) => {
+    setSelectedId(null);
+    setViewMode("tools");
+    setPendingTraceTarget(target);
+  }, []);
+
   const allDevices = snapshot?.devices ?? [];
   const gatewayDevice = useMemo(() => {
     if (!snapshot) return null;
@@ -347,6 +490,30 @@ export default function App(): React.JSX.Element {
             onResetLayout={handleResetAtlasLayout}
             onExitToDeck={() => setViewMode("deck")}
           />
+        ) : viewMode === "tools" ? (
+          <ToolsView
+            devices={allDevices}
+            services={snapshot.services}
+            speedtest={snapshot.speedtest}
+            vantages={snapshot.traceVantages}
+            gatewayIp={snapshot.gatewayIp}
+            demoMode={demoMode}
+            checkingServices={checkingServices}
+            pendingTraceTarget={pendingTraceTarget}
+            onClearPendingTrace={() => setPendingTraceTarget(null)}
+            onRunSpeedtest={handleRunSpeedtest}
+            onAddService={() => {
+              setEditingService(null);
+              setServiceModalOpen(true);
+            }}
+            onEditService={(svc) => {
+              setEditingService(svc);
+              setServiceModalOpen(true);
+            }}
+            onCheckServices={handleCheckServices}
+            onManageVantages={() => setVantageModalOpen(true)}
+            onRunTrace={handleRunTrace}
+          />
         ) : (
           <>
             <NetworkHorizonHud
@@ -357,7 +524,12 @@ export default function App(): React.JSX.Element {
               pulseDeviceId={pulseDeviceId}
             />
 
-            <WeatherStrip weather={snapshot.weather} router={snapshot.router} />
+            <WeatherStrip
+              weather={snapshot.weather}
+              router={snapshot.router}
+              speedtest={snapshot.speedtest}
+              onOpenSpeedtest={() => setViewMode("tools")}
+            />
 
             <MeshScopeHero
               host={snapshot.host}
@@ -372,7 +544,21 @@ export default function App(): React.JSX.Element {
               onOpenAtlas={() => setViewMode("atlas")}
             />
 
-            <ServiceLaunchpad devices={allDevices} />
+            <ServiceLaunchpad
+              services={snapshot.services}
+              devices={allDevices}
+              demoMode={demoMode}
+              checking={checkingServices}
+              onAddService={() => {
+                setEditingService(null);
+                setServiceModalOpen(true);
+              }}
+              onEditService={(svc) => {
+                setEditingService(svc);
+                setServiceModalOpen(true);
+              }}
+              onCheckNow={handleCheckServices}
+            />
 
             <RfBandBar
               devices={allDevices}
@@ -478,20 +664,43 @@ export default function App(): React.JSX.Element {
         onSaveOverride={handleSaveOverride}
         onMergeDevices={handleMergeDevices}
         onUnlinkDevice={handleUnlinkDevice}
+        onTraceDevice={handleTraceFromInspector}
+        onMonitorService={handleMonitorFromInspector}
         onToast={showToast}
         onPingSuccess={handlePingSuccess}
       />
 
       {snapshot && (
-        <RouterLinkModal
-          open={routerModalOpen}
-          status={snapshot.router}
-          gatewayIp={snapshot.gatewayIp}
-          demoMode={demoMode}
-          onClose={() => setRouterModalOpen(false)}
-          onConnect={handleConnectRouter}
-          onDisconnect={handleDisconnectRouter}
-        />
+        <>
+          <RouterLinkModal
+            open={routerModalOpen}
+            status={snapshot.router}
+            gatewayIp={snapshot.gatewayIp}
+            demoMode={demoMode}
+            onClose={() => setRouterModalOpen(false)}
+            onConnect={handleConnectRouter}
+            onDisconnect={handleDisconnectRouter}
+          />
+          <ServiceModal
+            open={serviceModalOpen}
+            editing={editingService}
+            devices={allDevices}
+            onClose={() => {
+              setServiceModalOpen(false);
+              setEditingService(null);
+            }}
+            onSave={handleSaveService}
+            onDelete={handleDeleteService}
+          />
+          <VantageModal
+            open={vantageModalOpen}
+            vantages={snapshot.traceVantages}
+            onClose={() => setVantageModalOpen(false)}
+            onAdd={handleAddVantage}
+            onDelete={handleDeleteVantage}
+            onTest={handleTestVantage}
+          />
+        </>
       )}
 
       <MobileBottomBar

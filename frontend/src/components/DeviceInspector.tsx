@@ -4,9 +4,11 @@ import type {
   DeviceRecord,
   DeviceRole,
   LinkMedium,
+  MonitoredServiceInput,
   PingResult,
   PortProbeResult,
   ServiceBookmark,
+  ServiceCategory,
   WifiBand,
 } from "../../../shared/types.ts";
 import { ROLE_LABELS, ROLE_ORDER } from "../../../shared/types.ts";
@@ -137,6 +139,8 @@ export function DeviceInspector({
   onSaveOverride,
   onMergeDevices,
   onUnlinkDevice,
+  onTraceDevice,
+  onMonitorService,
   onToast,
   onPingSuccess,
 }: {
@@ -147,6 +151,8 @@ export function DeviceInspector({
   onSaveOverride: (deviceId: string, patch: DeviceOverridePatch) => Promise<void>;
   onMergeDevices: (sourceId: string, targetId: string) => Promise<void>;
   onUnlinkDevice: (deviceId: string) => Promise<void>;
+  onTraceDevice: (target: string) => void;
+  onMonitorService: (input: MonitoredServiceInput) => Promise<void>;
   onToast: (msg: string) => void;
   onPingSuccess: (deviceId: string) => void;
 }): React.JSX.Element {
@@ -471,6 +477,18 @@ export function DeviceInspector({
                   <button
                     type="button"
                     className="sl-btn"
+                    onClick={() => {
+                      const target = device.lanIp || device.tailscaleIp || device.dnsName;
+                      if (target) onTraceDevice(target);
+                    }}
+                  >
+                    TRACE
+                  </button>
+                )}
+                {sshHost && (
+                  <button
+                    type="button"
+                    className="sl-btn"
                     onClick={() => copy("SSH command", `ssh ${sshHost}`)}
                   >
                     COPY SSH
@@ -496,8 +514,42 @@ export function DeviceInspector({
 
               {probeRes && (
                 <div className="sl-ins-section" style={{ padding: 8, background: "var(--panel)" }}>
-                  <div className="sl-ins-sec-title">
-                    Open Ports ({probeRes.openPorts.length}) · {probeRes.durationMs}ms
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <div className="sl-ins-sec-title">
+                      Open Ports ({probeRes.openPorts.length}) · {probeRes.durationMs}ms
+                    </div>
+                    {!demoMode && probeRes.openPorts.filter((p) => p.protocol === "http" || p.protocol === "https").length >= 2 && (
+                      <button
+                        type="button"
+                        className="sl-btn primary"
+                        style={{ height: 22, padding: "0 7px", fontSize: 8.5 }}
+                        onClick={async () => {
+                          const webPorts = probeRes.openPorts.filter(
+                            (p) => (p.protocol === "http" || p.protocol === "https") && p.suggestedUrl,
+                          );
+                          for (const p of webPorts) {
+                            const cat: ServiceCategory =
+                              [32400, 8096, 8181].includes(p.port)
+                                ? "media"
+                                : [8989, 7878, 8686, 9696, 6767, 8080, 8085].includes(p.port)
+                                  ? "downloads"
+                                  : "app";
+                            await onMonitorService({
+                              name: p.service,
+                              category: cat,
+                              deviceId: device.id,
+                              url: p.suggestedUrl!,
+                              healthUrl: p.suggestedHealthUrl ?? null,
+                              checkMode: "http",
+                              enabled: true,
+                            });
+                          }
+                          onToast(`Added ${webPorts.length} services to monitor`);
+                        }}
+                      >
+                        + MONITOR ALL
+                      </button>
+                    )}
                   </div>
                   {probeRes.openPorts.length === 0 ? (
                     <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -510,18 +562,41 @@ export function DeviceInspector({
                           key={p.port}
                           type="button"
                           className="sl-btn"
-                          onClick={() =>
-                            p.suggestedUrl && !demoMode
-                              ? addBookmark({
-                                  label: `${p.service} :${p.port}`,
-                                  url: p.suggestedUrl,
-                                  protocol: p.protocol,
-                                  port: p.port,
-                                })
-                              : copy(`port ${p.port}`, `${probeRes.ip}:${p.port}`)
-                          }
+                          onClick={() => {
+                            if (p.suggestedUrl && !demoMode && (p.protocol === "http" || p.protocol === "https")) {
+                              const cat: ServiceCategory =
+                                [32400, 8096, 8181].includes(p.port)
+                                  ? "media"
+                                  : [8989, 7878, 8686, 9696, 6767, 8080, 8085].includes(p.port)
+                                    ? "downloads"
+                                    : "app";
+                              void onMonitorService({
+                                name: p.service,
+                                category: cat,
+                                deviceId: device.id,
+                                url: p.suggestedUrl,
+                                healthUrl: p.suggestedHealthUrl ?? null,
+                                checkMode: "http",
+                                enabled: true,
+                              });
+                            } else if (p.suggestedUrl && !demoMode) {
+                              void addBookmark({
+                                label: `${p.service} :${p.port}`,
+                                url: p.suggestedUrl,
+                                protocol: p.protocol,
+                                port: p.port,
+                              });
+                            } else {
+                              void copy(`port ${p.port}`, `${probeRes.ip}:${p.port}`);
+                            }
+                          }}
                         >
-                          :{p.port} {p.service} {p.suggestedUrl && !demoMode ? "+ PIN" : ""}
+                          :{p.port} {p.service}{" "}
+                          {p.suggestedUrl && !demoMode
+                            ? p.protocol === "http" || p.protocol === "https"
+                              ? "+ MONITOR"
+                              : "+ PIN"
+                            : ""}
                         </button>
                       ))}
                     </div>

@@ -7,9 +7,35 @@ import type {
   DeviceOverridePatch,
   DeviceRole,
   LinkMedium,
+  MonitoredServiceInput,
   ServiceBookmark,
+  ServiceCategory,
+  SpeedtestResult,
+  TraceVantageInput,
   WifiBand,
 } from "../shared/types.ts";
+
+export interface StoredService {
+  id: string;
+  name: string;
+  category: ServiceCategory;
+  deviceId: string | null;
+  url: string;
+  healthUrl: string | null;
+  checkMode: "http" | "tcp";
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StoredTraceVantage {
+  id: string;
+  label: string;
+  sshTarget: string;
+  sshPort: number | null;
+  tripPath: string | null;
+  createdAt: number;
+}
 
 export interface StoredOverride {
   deviceId: string;
@@ -109,6 +135,44 @@ export class StateStore {
         device_id TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts DESC);
+
+      CREATE TABLE IF NOT EXISTS monitored_services (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        device_id TEXT,
+        url TEXT NOT NULL,
+        health_url TEXT,
+        check_mode TEXT NOT NULL DEFAULT 'http',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS speedtests (
+        id TEXT PRIMARY KEY,
+        ts INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        download_mbps REAL NOT NULL,
+        upload_mbps REAL NOT NULL,
+        idle_latency_ms REAL NOT NULL,
+        idle_jitter_ms REAL NOT NULL,
+        loaded_down_ms REAL,
+        loaded_up_ms REAL,
+        bufferbloat_grade TEXT NOT NULL,
+        server_location TEXT,
+        duration_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_speedtests_ts ON speedtests(ts DESC);
+
+      CREATE TABLE IF NOT EXISTS trace_vantages (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        ssh_target TEXT NOT NULL,
+        ssh_port INTEGER,
+        trip_path TEXT,
+        created_at INTEGER NOT NULL
+      );
     `);
 
     // Non-destructive migration for existing v1 databases
@@ -565,9 +629,271 @@ export class StateStore {
     }));
   }
 
+  // ── Monitored Services ──────────────────────────────────
+  listServices(): StoredService[] {
+    const rows = this.db
+      .query(
+        `SELECT id, name, category, device_id, url, health_url, check_mode, enabled, created_at, updated_at
+         FROM monitored_services
+         ORDER BY category ASC, name COLLATE NOCASE ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      name: string;
+      category: string;
+      device_id: string | null;
+      url: string;
+      health_url: string | null;
+      check_mode: string;
+      enabled: number;
+      created_at: number;
+      updated_at: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      category: (["media", "downloads", "infra", "app", "other"].includes(r.category)
+        ? r.category
+        : "other") as ServiceCategory,
+      deviceId: r.device_id ?? null,
+      url: r.url,
+      healthUrl: r.health_url ?? null,
+      checkMode: r.check_mode === "tcp" ? "tcp" : "http",
+      enabled: Boolean(r.enabled),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getService(id: string): StoredService | null {
+    return this.listServices().find((s) => s.id === id) ?? null;
+  }
+
+  upsertService(input: MonitoredServiceInput, existingId?: string): StoredService {
+    const name = input.name.trim();
+    const url = input.url.trim();
+    if (!name) throw new Error("Service name is required");
+    if (!isValidServiceUrl(url)) {
+      throw new Error("URL must start with http://, https://, tcp://, or host:port");
+    }
+    const healthUrl = input.healthUrl?.trim() || null;
+    if (healthUrl && !isValidServiceUrl(healthUrl)) {
+      throw new Error("Health URL must start with http://, https://, tcp://, or host:port");
+    }
+    const category: ServiceCategory =
+      input.category && ["media", "downloads", "infra", "app", "other"].includes(input.category)
+        ? input.category
+        : "app";
+    const checkMode: "http" | "tcp" =
+      input.checkMode === "tcp" || url.startsWith("tcp://") ? "tcp" : "http";
+    const enabled = input.enabled !== false;
+    const deviceId = input.deviceId?.trim() || null;
+    const now = Date.now();
+    const id = existingId?.trim() || `svc-${Math.random().toString(36).slice(2, 10)}`;
+    const prev = existingId ? this.getService(id) : null;
+    const createdAt = prev?.createdAt ?? now;
+
+    this.db
+      .query(
+        `INSERT INTO monitored_services (
+           id, name, category, device_id, url, health_url, check_mode, enabled, created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           category = excluded.category,
+           device_id = excluded.device_id,
+           url = excluded.url,
+           health_url = excluded.health_url,
+           check_mode = excluded.check_mode,
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        id,
+        name,
+        category,
+        deviceId,
+        url,
+        healthUrl,
+        checkMode,
+        enabled ? 1 : 0,
+        createdAt,
+        now,
+      );
+
+    return {
+      id,
+      name,
+      category,
+      deviceId,
+      url,
+      healthUrl,
+      checkMode,
+      enabled,
+      createdAt,
+      updatedAt: now,
+    };
+  }
+
+  deleteService(id: string): boolean {
+    const res = this.db.query(`DELETE FROM monitored_services WHERE id = ?`).run(id);
+    return (res.changes ?? 0) > 0;
+  }
+
+  // ── Speedtest History ───────────────────────────────────
+  addSpeedtest(result: SpeedtestResult): void {
+    this.db
+      .query(
+        `INSERT INTO speedtests (
+           id, ts, provider, download_mbps, upload_mbps, idle_latency_ms, idle_jitter_ms,
+           loaded_down_ms, loaded_up_ms, bufferbloat_grade, server_location, duration_ms
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        result.id,
+        result.ts,
+        result.provider,
+        result.downloadMbps,
+        result.uploadMbps,
+        result.idleLatencyMs,
+        result.idleJitterMs,
+        result.loadedDownLatencyMs,
+        result.loadedUpLatencyMs,
+        result.bufferbloatGrade,
+        result.serverLocation,
+        result.durationMs,
+      );
+
+    this.db
+      .query(
+        `DELETE FROM speedtests WHERE id NOT IN (
+           SELECT id FROM speedtests ORDER BY ts DESC LIMIT 30
+         )`,
+      )
+      .run();
+  }
+
+  listSpeedtests(limit: number = 12): SpeedtestResult[] {
+    const rows = this.db
+      .query(
+        `SELECT id, ts, provider, download_mbps, upload_mbps, idle_latency_ms, idle_jitter_ms,
+                loaded_down_ms, loaded_up_ms, bufferbloat_grade, server_location, duration_ms
+         FROM speedtests ORDER BY ts DESC LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      id: string;
+      ts: number;
+      provider: string;
+      download_mbps: number;
+      upload_mbps: number;
+      idle_latency_ms: number;
+      idle_jitter_ms: number;
+      loaded_down_ms: number | null;
+      loaded_up_ms: number | null;
+      bufferbloat_grade: string;
+      server_location: string | null;
+      duration_ms: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      ts: r.ts,
+      provider: "cloudflare",
+      downloadMbps: r.download_mbps,
+      uploadMbps: r.upload_mbps,
+      idleLatencyMs: r.idle_latency_ms,
+      idleJitterMs: r.idle_jitter_ms,
+      loadedDownLatencyMs: r.loaded_down_ms,
+      loadedUpLatencyMs: r.loaded_up_ms,
+      bufferbloatGrade: (["A+", "A", "B", "C", "D", "F"].includes(r.bufferbloat_grade)
+        ? r.bufferbloat_grade
+        : "C") as SpeedtestResult["bufferbloatGrade"],
+      serverLocation: r.server_location,
+      durationMs: r.duration_ms,
+    }));
+  }
+
+  // ── Trippy Trace Vantages ───────────────────────────────
+  listTraceVantages(): StoredTraceVantage[] {
+    const rows = this.db
+      .query(
+        `SELECT id, label, ssh_target, ssh_port, trip_path, created_at
+         FROM trace_vantages ORDER BY created_at ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      label: string;
+      ssh_target: string;
+      ssh_port: number | null;
+      trip_path: string | null;
+      created_at: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      sshTarget: r.ssh_target,
+      sshPort: typeof r.ssh_port === "number" ? r.ssh_port : null,
+      tripPath: r.trip_path ?? null,
+      createdAt: r.created_at,
+    }));
+  }
+
+  getTraceVantage(id: string): StoredTraceVantage | null {
+    return this.listTraceVantages().find((v) => v.id === id) ?? null;
+  }
+
+  upsertTraceVantage(input: TraceVantageInput, existingId?: string): StoredTraceVantage {
+    const label = input.label.trim();
+    const sshTarget = input.sshTarget.trim();
+    if (!label) throw new Error("Vantage label is required");
+    if (!sshTarget) throw new Error("SSH target is required");
+    const sshPort =
+      typeof input.sshPort === "number" &&
+      Number.isInteger(input.sshPort) &&
+      input.sshPort >= 1 &&
+      input.sshPort <= 65535
+        ? input.sshPort
+        : null;
+    const tripPath = input.tripPath?.trim() || null;
+    const id = existingId?.trim() || `vnt-${Math.random().toString(36).slice(2, 10)}`;
+    const prev = existingId ? this.getTraceVantage(id) : null;
+    const createdAt = prev?.createdAt ?? Date.now();
+
+    this.db
+      .query(
+        `INSERT INTO trace_vantages (id, label, ssh_target, ssh_port, trip_path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           label = excluded.label,
+           ssh_target = excluded.ssh_target,
+           ssh_port = excluded.ssh_port,
+           trip_path = excluded.trip_path`,
+      )
+      .run(id, label, sshTarget, sshPort, tripPath, createdAt);
+
+    return { id, label, sshTarget, sshPort, tripPath, createdAt };
+  }
+
+  deleteTraceVantage(id: string): boolean {
+    const res = this.db.query(`DELETE FROM trace_vantages WHERE id = ?`).run(id);
+    return (res.changes ?? 0) > 0;
+  }
+
   close(): void {
     this.db.close();
   }
+}
+
+export function isValidServiceUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (/^(https?|tcp):\/\/[^\s]+$/i.test(s)) return true;
+  if (/^[a-zA-Z0-9._-]+:\d{1,5}$/.test(s)) return true;
+  return false;
 }
 
 export function normalizeMac(raw: string | null | undefined): string | null {

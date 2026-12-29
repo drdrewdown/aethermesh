@@ -1,10 +1,17 @@
 import type {
   AetherMeshSnapshot,
   DeviceOverridePatch,
+  MonitoredService,
+  MonitoredServiceInput,
   PingResult,
   PortProbeResult,
   RouterConfigInput,
   RouterStatus,
+  SpeedtestState,
+  TraceVantage,
+  TraceVantageInput,
+  TrippyTraceRequest,
+  TrippyTraceResult,
   WolResult,
 } from "../../../shared/types.ts";
 
@@ -148,4 +155,128 @@ export async function resetAtlasLayoutApi(
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as { ok: boolean; snapshot: AetherMeshSnapshot };
+}
+
+export async function createServiceApi(
+  input: MonitoredServiceInput,
+  demo: boolean,
+): Promise<{ ok: boolean; service?: MonitoredService; snapshot?: AetherMeshSnapshot; error?: string }> {
+  const res = await fetch(`/api/services${demo ? "?demo=1" : ""}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    service?: MonitoredService;
+    snapshot?: AetherMeshSnapshot;
+    error?: string;
+  };
+}
+
+export async function updateServiceApi(
+  id: string,
+  input: MonitoredServiceInput,
+  demo: boolean,
+): Promise<{ ok: boolean; service?: MonitoredService; snapshot?: AetherMeshSnapshot; error?: string }> {
+  const res = await fetch(`/api/services/${encodeURIComponent(id)}${demo ? "?demo=1" : ""}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    service?: MonitoredService;
+    snapshot?: AetherMeshSnapshot;
+    error?: string;
+  };
+}
+
+export async function deleteServiceApi(
+  id: string,
+  demo: boolean,
+): Promise<{ ok: boolean; snapshot: AetherMeshSnapshot }> {
+  const res = await fetch(`/api/services/${encodeURIComponent(id)}${demo ? "?demo=1" : ""}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as { ok: boolean; snapshot: AetherMeshSnapshot };
+}
+
+export async function checkServicesApi(
+  demo: boolean,
+): Promise<{ ok: boolean; snapshot: AetherMeshSnapshot }> {
+  const res = await fetch(`/api/services/check${demo ? "?demo=1" : ""}`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as { ok: boolean; snapshot: AetherMeshSnapshot };
+}
+
+export async function runSpeedtestApi(): Promise<{
+  ok: boolean;
+  started?: boolean;
+  state?: SpeedtestState;
+  error?: string;
+}> {
+  const res = await fetch("/api/speedtest/run", { method: "POST" });
+  return (await res.json()) as {
+    ok: boolean;
+    started?: boolean;
+    state?: SpeedtestState;
+    error?: string;
+  };
+}
+
+export async function runTraceApi(
+  req: TrippyTraceRequest,
+  demo: boolean,
+): Promise<{ ok: boolean; results?: TrippyTraceResult[]; error?: string }> {
+  const res = await fetch(`/api/trace/run${demo ? "?demo=1" : ""}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    results?: TrippyTraceResult[];
+    error?: string;
+  };
+}
+
+export async function createVantageApi(
+  input: TraceVantageInput,
+  demo: boolean,
+): Promise<{ ok: boolean; vantage?: TraceVantage; snapshot?: AetherMeshSnapshot; error?: string }> {
+  const res = await fetch(`/api/trace/vantages${demo ? "?demo=1" : ""}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    vantage?: TraceVantage;
+    snapshot?: AetherMeshSnapshot;
+    error?: string;
+  };
+}
+
+export async function deleteVantageApi(
+  id: string,
+  demo: boolean,
+): Promise<{ ok: boolean; snapshot: AetherMeshSnapshot }> {
+  const res = await fetch(`/api/trace/vantages/${encodeURIComponent(id)}${demo ? "?demo=1" : ""}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as { ok: boolean; snapshot: AetherMeshSnapshot };
+}
+
+export async function testVantageApi(
+  id: string,
+): Promise<{ ok: boolean; version: string | null; error?: string }> {
+  const res = await fetch(`/api/trace/vantages/${encodeURIComponent(id)}/test`, {
+    method: "POST",
+  });
+  return (await res.json()) as { ok: boolean; version: string | null; error?: string };
 }

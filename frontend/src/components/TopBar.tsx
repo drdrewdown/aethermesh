@@ -1,7 +1,7 @@
 import React from "react";
 import type { ThemeId } from "../theme.ts";
 
-export type ViewMode = "deck" | "atlas";
+export type ViewMode = "deck" | "atlas" | "tools";
 
 export const TopBar = React.memo(function TopBar({
   tailnetName,
@@ -76,6 +76,15 @@ export const TopBar = React.memo(function TopBar({
             onClick={() => onChangeView("atlas")}
           >
             ATLAS
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "tools"}
+            className={`sl-seg-btn${viewMode === "tools" ? " active" : ""}`}
+            onClick={() => onChangeView("tools")}
+          >
+            TOOLS
           </button>
         </div>
 

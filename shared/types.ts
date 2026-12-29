@@ -182,6 +182,121 @@ export interface RoleSummary {
   totalTxBps: number;
 }
 
+export type ServiceCategory = "media" | "downloads" | "infra" | "app" | "other";
+
+export type ServiceStatusKind = "up" | "degraded" | "down" | "unknown";
+
+export interface MonitoredService {
+  id: string;
+  name: string;
+  category: ServiceCategory;
+  deviceId: string | null;
+  deviceName: string | null;
+  url: string;
+  healthUrl: string | null;
+  checkMode: "http" | "tcp";
+  enabled: boolean;
+  status: ServiceStatusKind;
+  httpStatus: number | null;
+  latencyMs: number | null;
+  latencyHistory: number[];
+  uptimePct: number | null;
+  lastCheckTs: number | null;
+  lastError: string | null;
+  createdAt: number;
+}
+
+export interface MonitoredServiceInput {
+  name: string;
+  category?: ServiceCategory;
+  deviceId?: string | null;
+  url: string;
+  healthUrl?: string | null;
+  checkMode?: "http" | "tcp";
+  enabled?: boolean;
+}
+
+export interface SpeedtestResult {
+  id: string;
+  ts: number;
+  provider: "cloudflare";
+  downloadMbps: number;
+  uploadMbps: number;
+  idleLatencyMs: number;
+  idleJitterMs: number;
+  loadedDownLatencyMs: number | null;
+  loadedUpLatencyMs: number | null;
+  bufferbloatGrade: "A+" | "A" | "B" | "C" | "D" | "F";
+  serverLocation: string | null;
+  durationMs: number;
+}
+
+export interface SpeedtestState {
+  running: boolean;
+  phase: "idle" | "latency" | "download" | "upload";
+  progressPct: number;
+  latest: SpeedtestResult | null;
+  history: SpeedtestResult[];
+  lastError: string | null;
+}
+
+export interface TraceVantage {
+  id: string;
+  label: string;
+  kind: "local" | "ssh";
+  sshTarget: string | null;
+  sshPort: number | null;
+  tripPath: string | null;
+  createdAt: number;
+}
+
+export interface TraceVantageInput {
+  label: string;
+  sshTarget: string;
+  sshPort?: number | null;
+  tripPath?: string | null;
+}
+
+export interface TrippyHop {
+  ttl: number;
+  hosts: Array<{ ip: string; hostname: string | null }>;
+  sent: number;
+  recv: number;
+  lossPct: number;
+  lastMs: number | null;
+  avgMs: number | null;
+  bestMs: number | null;
+  worstMs: number | null;
+  jitterMs: number | null;
+  stddevMs: number | null;
+  deltaFromPrevMs: number | null;
+  lastHistory?: number[];
+}
+
+export interface TrippyTraceResult {
+  ok: boolean;
+  vantageId: string;
+  vantageLabel: string;
+  target: string;
+  resolvedIp: string | null;
+  protocol: "icmp" | "udp" | "tcp";
+  cycles: number;
+  durationMs: number;
+  hops: TrippyHop[];
+  worstJumpTtl: number | null;
+  maxAvgMs: number;
+  streaming?: boolean;
+  rounds?: number;
+  error?: string;
+}
+
+export interface TrippyTraceRequest {
+  target: string;
+  protocol?: "icmp" | "udp" | "tcp";
+  cycles?: number;
+  vantageIds?: string[];
+}
+
 export interface AetherMeshSnapshot {
   ts: number;
   host: HostTelemetry;
@@ -195,6 +310,9 @@ export interface AetherMeshSnapshot {
   devices: DeviceRecord[];
   roleSummaries: RoleSummary[];
   alerts: AlertEvent[];
+  services: MonitoredService[];
+  speedtest: SpeedtestState;
+  traceVantages: TraceVantage[];
   demoMode: boolean;
   lastLanScanTs: number | null;
   scanning: boolean;
@@ -227,6 +345,7 @@ export interface PortProbeEntry {
   service: string;
   protocol: string;
   suggestedUrl?: string;
+  suggestedHealthUrl?: string;
 }
 
 export interface PortProbeResult {

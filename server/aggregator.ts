@@ -11,6 +11,8 @@ import type {
   RoleSummary,
   RouterConfigInput,
   RouterStatus,
+  SpeedtestState,
+  TraceVantage,
   WifiBand,
 } from "../shared/types.ts";
 import { ROLE_ORDER } from "../shared/types.ts";
@@ -18,6 +20,8 @@ import { pingIcmpHost, pingIcmpQuick } from "./collectors/actions.ts";
 import { AsusRouterCollector, type AsusClientInfo } from "./collectors/asus.ts";
 import { HostCollector } from "./collectors/host.ts";
 import { LanCollector, type LanSnapshot } from "./collectors/lan.ts";
+import { ServiceHealthCollector } from "./collectors/services.ts";
+import { SpeedtestRunner } from "./collectors/speedtest.ts";
 import {
   decodeDerpRegion,
   pingTailscalePeer,
@@ -917,6 +921,53 @@ export function redactSnapshot(snapshot: AetherMeshSnapshot): AetherMeshSnapshot
     })),
   };
 
+  const redactedServices = snapshot.services.map((s, idx) => {
+    let safeUrl = "https://demo-host.local";
+    try {
+      const u = new URL(s.url);
+      safeUrl = `${u.protocol}//demo-host.local${u.port ? `:${u.port}` : ""}`;
+    } catch {
+      const pm = /:(\d{1,5})$/.exec(s.url);
+      safeUrl = pm ? `http://demo-host.local:${pm[1]}` : "http://demo-host.local";
+    }
+    return {
+      ...s,
+      name: `SERVICE-${String(idx + 1).padStart(2, "0")}`,
+      deviceId: s.deviceId ? (idMap.get(s.deviceId) ?? null) : null,
+      deviceName: s.deviceId ? (nameMap.get(s.deviceId) ?? "DEMO-NODE") : null,
+      url: safeUrl,
+      healthUrl: null,
+      lastError: s.lastError ? "Connection error" : null,
+    };
+  });
+
+  const redactedSpeedtest: SpeedtestState = {
+    ...snapshot.speedtest,
+    latest: snapshot.speedtest.latest
+      ? { ...snapshot.speedtest.latest, serverLocation: "DEMO" }
+      : null,
+    history: snapshot.speedtest.history.map((h) => ({ ...h, serverLocation: "DEMO" })),
+    lastError: snapshot.speedtest.lastError ? "Speedtest error" : null,
+  };
+
+  let remoteIdx = 0;
+  const redactedVantages: TraceVantage[] = snapshot.traceVantages.map((v) => {
+    if (v.kind === "local") {
+      return {
+        ...v,
+        label: "AETHERMESH-HOST",
+      };
+    }
+    remoteIdx++;
+    const tag = String(remoteIdx).padStart(2, "0");
+    return {
+      ...v,
+      label: `REMOTE-VANTAGE-${tag}`,
+      sshTarget: `probe@demo-node-${tag}`,
+      sshPort: null,
+    };
+  });
+
   return {
     ...snapshot,
     host: {
@@ -933,6 +984,9 @@ export function redactSnapshot(snapshot: AetherMeshSnapshot): AetherMeshSnapshot
     weather: { ...snapshot.weather, ispTarget: "1.1.1.1" },
     devices: redactedDevices,
     alerts: redactedAlerts,
+    services: redactedServices,
+    speedtest: redactedSpeedtest,
+    traceVantages: redactedVantages,
     demoMode: true,
   };
 }
@@ -943,6 +997,8 @@ export class AetherMeshAggregator {
   private lanCollector = new LanCollector();
   private routerCollector = new AsusRouterCollector();
   private weatherCollector = new WeatherCollector();
+  private serviceCollector = new ServiceHealthCollector();
+  private speedtestRunner: SpeedtestRunner;
   private rttCache = new Map<string, RttCacheEntry>();
   private availabilityCache = new Map<string, number[]>();
   private lastAvailSampleTs = 0;
@@ -957,12 +1013,26 @@ export class AetherMeshAggregator {
   private lanTimer: Timer | null = null;
   private routerTimer: Timer | null = null;
   private weatherTimer: Timer | null = null;
+  private serviceTimer: Timer | null = null;
   private probeTimer: Timer | null = null;
   private probeInFlight = false;
   private probeCursor = 0;
   private idleTimer: Timer | null = null;
 
   constructor(private store: StateStore) {
+    this.speedtestRunner = new SpeedtestRunner(
+      this.store,
+      () => {
+        this.rebuildSnapshot(false);
+      },
+      (result) => {
+        this.store.addAlert({
+          tone: "cyan",
+          title: "SPEEDTEST COMPLETE",
+          detail: `↓ ${result.downloadMbps} / ↑ ${result.uploadMbps} Mbps · Grade ${result.bufferbloatGrade}${result.serverLocation ? ` (${result.serverLocation})` : ""}`,
+        });
+      },
+    );
     const host = this.hostCollector.collect(null);
     this.latestSnapshot = {
       ts: Date.now(),
@@ -977,6 +1047,9 @@ export class AetherMeshAggregator {
       devices: [],
       roleSummaries: computeRoleSummaries([]),
       alerts: this.store.listAlerts(40),
+      services: [],
+      speedtest: this.speedtestRunner.getState(),
+      traceVantages: [],
       demoMode: false,
       lastLanScanTs: null,
       scanning: false,
@@ -1167,6 +1240,56 @@ export class AetherMeshAggregator {
     }, 20_000);
   }
 
+  getTraceVantages(): TraceVantage[] {
+    const local: TraceVantage = {
+      id: "local",
+      label: this.latestSnapshot.host.hostname || "Local Host",
+      kind: "local",
+      sshTarget: null,
+      sshPort: null,
+      tripPath: "trip",
+      createdAt: 0,
+    };
+    const remote: TraceVantage[] = this.store.listTraceVantages().map((v) => ({
+      id: v.id,
+      label: v.label,
+      kind: "ssh",
+      sshTarget: v.sshTarget,
+      sshPort: v.sshPort,
+      tripPath: v.tripPath,
+      createdAt: v.createdAt,
+    }));
+    return [local, ...remote];
+  }
+
+  async runServiceChecks(): Promise<AetherMeshSnapshot> {
+    const services = this.store.listServices();
+    const transitions = await this.serviceCollector.checkAll(services);
+    for (const tr of transitions) {
+      if (tr.transition === "down") {
+        this.store.addAlert({
+          tone: "bear",
+          title: "SERVICE DOWN",
+          detail: `${tr.service.name} failed health check`,
+          deviceId: tr.service.deviceId ?? undefined,
+        });
+      } else {
+        this.store.addAlert({
+          tone: "bull",
+          title: "SERVICE RECOVERED",
+          detail: `${tr.service.name} is responding again`,
+          deviceId: tr.service.deviceId ?? undefined,
+        });
+      }
+    }
+    return this.rebuildSnapshot(false);
+  }
+
+  startSpeedtest(): { started: boolean; state: SpeedtestState } {
+    const started = this.speedtestRunner.start();
+    return { started, state: this.speedtestRunner.getState() };
+  }
+
   private startActivePolling(): void {
     if (this.hostTimer) return;
     this.hostTimer = setInterval(() => {
@@ -1182,6 +1305,12 @@ export class AetherMeshAggregator {
     this.weatherTimer = setInterval(() => {
       void this.runWeatherSample();
     }, 10_000);
+    this.serviceTimer = setInterval(() => {
+      void this.runServiceChecks();
+    }, 30_000);
+    if (this.store.listServices().length > 0) {
+      void this.runServiceChecks();
+    }
     this.probeTimer = setInterval(() => {
       void this.runNextStaggeredProbe();
     }, 2_500);
@@ -1193,12 +1322,14 @@ export class AetherMeshAggregator {
     if (this.lanTimer) clearInterval(this.lanTimer);
     if (this.routerTimer) clearInterval(this.routerTimer);
     if (this.weatherTimer) clearInterval(this.weatherTimer);
+    if (this.serviceTimer) clearInterval(this.serviceTimer);
     if (this.probeTimer) clearInterval(this.probeTimer);
     this.hostTimer = null;
     this.tsTimer = null;
     this.lanTimer = null;
     this.routerTimer = null;
     this.weatherTimer = null;
+    this.serviceTimer = null;
     this.probeTimer = null;
   }
 
@@ -1360,6 +1491,9 @@ export class AetherMeshAggregator {
       }
     }
 
+    const deviceNameMap = new Map<string, string>();
+    for (const d of devices) deviceNameMap.set(d.id, d.name);
+
     const snap: AetherMeshSnapshot = {
       ts: now,
       host,
@@ -1373,6 +1507,9 @@ export class AetherMeshAggregator {
       devices,
       roleSummaries: computeRoleSummaries(devices),
       alerts: this.store.listAlerts(40),
+      services: this.serviceCollector.hydrate(this.store.listServices(), deviceNameMap),
+      speedtest: this.speedtestRunner.getState(),
+      traceVantages: this.getTraceVantages(),
       demoMode: false,
       lastLanScanTs: this.lanCollector.getLastSweepTs(),
       scanning: this.lanCollector.isSweeping(),

@@ -1,5 +1,5 @@
 import React from "react";
-import type { RouterStatus, WeatherTelemetry } from "../../../shared/types.ts";
+import type { RouterStatus, SpeedtestState, WeatherTelemetry } from "../../../shared/types.ts";
 import { fmtJitter, fmtRate, fmtRtt, latencyTone } from "../lib/format.ts";
 
 const WeatherSpark = React.memo(function WeatherSpark({
@@ -82,15 +82,20 @@ const WeatherSpark = React.memo(function WeatherSpark({
 export const WeatherStrip = React.memo(function WeatherStrip({
   weather,
   router,
+  speedtest,
+  onOpenSpeedtest,
 }: {
   weather: WeatherTelemetry;
   router: RouterStatus;
+  speedtest: SpeedtestState;
+  onOpenSpeedtest: () => void;
 }): React.JSX.Element {
   const gwTone = latencyTone(weather.gatewayRttMs);
   const ispTone = latencyTone(weather.ispRttMs);
   const tsTone = latencyTone(weather.tailnetAvgRttMs);
   const slots = weather.ispAvailability.slice(-24);
   const pad = Math.max(0, 24 - slots.length);
+  const latestSpd = speedtest.latest;
 
   return (
     <section className="sl-wx-strip" aria-label="ISP and Mesh Weather">
@@ -145,6 +150,30 @@ export const WeatherStrip = React.memo(function WeatherStrip({
           </b>
         </div>
       )}
+
+      <button
+        type="button"
+        className={`sl-wx-speed${speedtest.running ? " is-running" : ""}`}
+        onClick={onOpenSpeedtest}
+        title="Open Cloudflare Speedtest & Network Tools"
+      >
+        <span className="sl-wx-k">SPEEDTEST</span>
+        {speedtest.running ? (
+          <b>TESTING… {speedtest.progressPct}%</b>
+        ) : latestSpd ? (
+          <b>
+            <span className="rx">↓ {latestSpd.downloadMbps}</span>
+            <span className="sep">/</span>
+            <span className="tx">↑ {latestSpd.uploadMbps}</span>
+            <span className="unit">Mbps</span>
+            <span className={`sl-grade g-${latestSpd.bufferbloatGrade.replace("+", "p").toLowerCase()}`}>
+              {latestSpd.bufferbloatGrade}
+            </span>
+          </b>
+        ) : (
+          <b>RUN TEST ▸</b>
+        )}
+      </button>
     </section>
   );
 });

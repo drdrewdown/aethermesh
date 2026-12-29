@@ -1,8 +1,25 @@
 import { existsSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import type { AetherMeshSnapshot, DeviceOverridePatch, RouterConfigInput } from "../shared/types.ts";
+import type {
+  AetherMeshSnapshot,
+  DeviceOverridePatch,
+  MonitoredServiceInput,
+  RouterConfigInput,
+  TraceVantageInput,
+  TrippyTraceRequest,
+} from "../shared/types.ts";
 import { AetherMeshAggregator, redactSnapshot } from "./aggregator.ts";
 import { probePorts, sendWakeOnLan } from "./collectors/actions.ts";
+import {
+  buildDemoStreamTick,
+  buildDemoTrace,
+  runTrippyTrace,
+  spawnTrippyStream,
+  testTraceVantage,
+  validateSshTarget,
+  validateTraceTarget,
+  validateTripPath,
+} from "./collectors/trippy.ts";
 import { StateStore } from "./state.ts";
 
 const DIST_DIR = resolve(import.meta.dir, "../frontend/dist");
@@ -184,6 +201,343 @@ export function createApp(options?: {
         ok: true,
         snapshot: isDemoParam(url) ? redactSnapshot(snap) : snap,
       });
+    }
+
+    // ── Monitored Services ────────────────────────────────
+    if (path === "/api/services" && method === "POST") {
+      let body: MonitoredServiceInput;
+      try {
+        body = (await req.json()) as MonitoredServiceInput;
+      } catch {
+        return json({ ok: false, error: "Invalid JSON body" }, 400);
+      }
+      try {
+        const service = store.upsertService(body);
+        const snap = await aggregator.runServiceChecks();
+        return json({
+          ok: true,
+          service,
+          snapshot: isDemoParam(url) ? redactSnapshot(snap) : snap,
+        });
+      } catch (err) {
+        return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+      }
+    }
+
+    if (path === "/api/services/check" && method === "POST") {
+      const snap = await aggregator.runServiceChecks();
+      return json({
+        ok: true,
+        snapshot: isDemoParam(url) ? redactSnapshot(snap) : snap,
+      });
+    }
+
+    const serviceIdMatch = /^\/api\/services\/([^/]+)$/.exec(path);
+    if (serviceIdMatch) {
+      const svcId = decodeURIComponent(serviceIdMatch[1]);
+      if (method === "PUT") {
+        let body: MonitoredServiceInput;
+        try {
+          body = (await req.json()) as MonitoredServiceInput;
+        } catch {
+          return json({ ok: false, error: "Invalid JSON body" }, 400);
+        }
+        try {
+          const service = store.upsertService(body, svcId);
+          const snap = await aggregator.runServiceChecks();
+          return json({
+            ok: true,
+            service,
+            snapshot: isDemoParam(url) ? redactSnapshot(snap) : snap,
+          });
+        } catch (err) {
+          return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (method === "DELETE") {
+        const deleted = store.deleteService(svcId);
+        const snap = aggregator.notifyOverrideChanged();
+        return json(
+          {
+            ok: deleted,
+            snapshot: isDemoParam(url) ? redactSnapshot(snap) : snap,
+          },
+          deleted ? 200 : 404,
+        );
+      }
+    }
+
+    // ── On-Demand Cloudflare Speedtest ────────────────────
+    if (path === "/api/speedtest/run" && method === "POST") {
+      if (isDemoParam(url)) {
+        return json({ ok: false, error: "Exit demo mode to run live speedtest" }, 400);
+      }
+      const res = aggregator.startSpeedtest();
+      return json({ ok: true, started: res.started, state: res.state }, res.started ? 202 : 200);
+    }
+
+    // ── Trippy Multi-Vantage Traceroute ───────────────────
+    if (path === "/api/trace/stream" && method === "GET") {
+      const target = validateTraceTarget(url.searchParams.get("target") ?? "");
+      if (!target) {
+        return json({ ok: false, error: "Valid target hostname or IP address required" }, 400);
+      }
+      const rawProto = url.searchParams.get("protocol");
+      const protocol: "icmp" | "udp" | "tcp" =
+        rawProto === "udp" || rawProto === "tcp" ? rawProto : "icmp";
+      const rawVantages = url.searchParams.get("vantages") ?? "local";
+      const requestedIds = Array.from(
+        new Set(rawVantages.split(",").map((s) => s.trim()).filter(Boolean)),
+      ).slice(0, 2);
+      const allVantages = aggregator.getTraceVantages();
+      const selected = requestedIds
+        .map((id) => allVantages.find((v) => v.id === id))
+        .filter((v): v is NonNullable<typeof v> => Boolean(v));
+      if (selected.length === 0) {
+        return json({ ok: false, error: "No matching vantage host found" }, 404);
+      }
+
+      const demo = isDemoParam(url);
+      const encoder = new TextEncoder();
+      const MAX_STREAM_MS = 5 * 60_000;
+      let closed = false;
+      let heartbeat: Timer | null = null;
+      let maxTimer: Timer | null = null;
+      let demoTimer: Timer | null = null;
+      const stoppers: Array<() => void> = [];
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const send = (chunk: string) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(chunk));
+            } catch {
+              cleanup();
+            }
+          };
+
+          const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            if (heartbeat) clearInterval(heartbeat);
+            if (maxTimer) clearTimeout(maxTimer);
+            if (demoTimer) clearInterval(demoTimer);
+            heartbeat = null;
+            maxTimer = null;
+            demoTimer = null;
+            for (const stop of stoppers) {
+              try {
+                stop();
+              } catch {
+                // ignore
+              }
+            }
+            stoppers.length = 0;
+            try {
+              controller.close();
+            } catch {
+              // ignore
+            }
+          };
+
+          if (demo) {
+            const demoHist = selected.map(() => new Map<number, number[]>());
+            let tick = 0;
+            const emitDemo = () => {
+              tick++;
+              selected.forEach((v, idx) => {
+                const labelV =
+                  v.kind === "local" ? v : { ...v, label: `REMOTE-VANTAGE-0${idx + 1}` };
+                const payload = buildDemoStreamTick(
+                  labelV,
+                  { target: "demo.example", protocol },
+                  tick,
+                  demoHist[idx],
+                );
+                send(`event: trace\ndata: ${JSON.stringify(payload)}\n\n`);
+              });
+            };
+            emitDemo();
+            demoTimer = setInterval(emitDemo, 1000);
+          } else {
+            let active = selected.length;
+            for (const v of selected) {
+              const handle = spawnTrippyStream(
+                v,
+                { target, protocol, intervalMs: 1000 },
+                {
+                  onUpdate: (res) => {
+                    send(`event: trace\ndata: ${JSON.stringify(res)}\n\n`);
+                  },
+                  onError: (res) => {
+                    send(`event: trace\ndata: ${JSON.stringify(res)}\n\n`);
+                    active--;
+                    if (active <= 0) {
+                      send(`event: ended\ndata: ${JSON.stringify({ reason: "error" })}\n\n`);
+                      cleanup();
+                    }
+                  },
+                  onClose: () => {
+                    active--;
+                    if (active <= 0) {
+                      send(`event: ended\ndata: ${JSON.stringify({ reason: "complete" })}\n\n`);
+                      cleanup();
+                    }
+                  },
+                },
+              );
+              stoppers.push(handle.stop);
+            }
+          }
+
+          heartbeat = setInterval(() => {
+            send(`: heartbeat ${Date.now()}\n\n`);
+          }, 15_000);
+
+          maxTimer = setTimeout(() => {
+            send(`event: ended\ndata: ${JSON.stringify({ reason: "max_duration" })}\n\n`);
+            cleanup();
+          }, MAX_STREAM_MS);
+
+          req.signal.addEventListener("abort", cleanup, { once: true });
+        },
+        cancel() {
+          closed = true;
+          if (heartbeat) clearInterval(heartbeat);
+          if (maxTimer) clearTimeout(maxTimer);
+          if (demoTimer) clearInterval(demoTimer);
+          for (const stop of stoppers) {
+            try {
+              stop();
+            } catch {
+              // ignore
+            }
+          }
+          stoppers.length = 0;
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
+
+    if (path === "/api/trace/run" && method === "POST") {
+      let body: TrippyTraceRequest;
+      try {
+        body = (await req.json()) as TrippyTraceRequest;
+      } catch {
+        return json({ ok: false, error: "Invalid JSON body" }, 400);
+      }
+      const target = validateTraceTarget(body?.target ?? "");
+      if (!target) {
+        return json({ ok: false, error: "Valid target hostname or IP address required" }, 400);
+      }
+      const protocol: "icmp" | "udp" | "tcp" =
+        body.protocol === "udp" || body.protocol === "tcp" ? body.protocol : "icmp";
+      const cycles = Math.max(1, Math.min(10, Math.round(Number(body.cycles) || 4)));
+      const requestedIds = Array.isArray(body.vantageIds) && body.vantageIds.length > 0
+        ? Array.from(new Set(body.vantageIds.map(String))).slice(0, 2)
+        : ["local"];
+
+      const allVantages = aggregator.getTraceVantages();
+      const selected = requestedIds
+        .map((id) => allVantages.find((v) => v.id === id))
+        .filter((v): v is NonNullable<typeof v> => Boolean(v));
+
+      if (selected.length === 0) {
+        return json({ ok: false, error: "No matching vantage host found" }, 404);
+      }
+
+      if (isDemoParam(url)) {
+        const results = selected.map((v, i) =>
+          buildDemoTrace(
+            v.kind === "local" ? v : { ...v, label: `REMOTE-VANTAGE-0${i + 1}` },
+            { target: "demo.example", protocol, cycles },
+          ),
+        );
+        return json({ ok: true, results });
+      }
+
+      const results = await Promise.all(
+        selected.map((v) => runTrippyTrace(v, { target, protocol, cycles })),
+      );
+      return json({ ok: true, results });
+    }
+
+    if (path === "/api/trace/vantages" && method === "POST") {
+      let body: TraceVantageInput;
+      try {
+        body = (await req.json()) as TraceVantageInput;
+      } catch {
+        return json({ ok: false, error: "Invalid JSON body" }, 400);
+      }
+      const label = (body?.label ?? "").trim();
+      if (!label) return json({ ok: false, error: "Label is required" }, 400);
+      const sshTarget = validateSshTarget(body?.sshTarget ?? "");
+      if (!sshTarget) {
+        return json({ ok: false, error: "Invalid SSH target (use user@host or hostname)" }, 400);
+      }
+      const tripPath = validateTripPath(body?.tripPath);
+      if (!tripPath) {
+        return json({ ok: false, error: "Invalid trip binary path" }, 400);
+      }
+      const sshPort =
+        body?.sshPort !== undefined && body?.sshPort !== null && String(body.sshPort).trim() !== ""
+          ? Number(body.sshPort)
+          : null;
+      if (sshPort !== null && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) {
+        return json({ ok: false, error: "SSH port must be between 1 and 65535" }, 400);
+      }
+
+      try {
+        const vantage = store.upsertTraceVantage({
+          label,
+          sshTarget,
+          sshPort,
+          tripPath,
+        });
+        const snap = aggregator.notifyOverrideChanged();
+        return json({
+          ok: true,
+          vantage,
+          snapshot: isDemoParam(url) ? redactSnapshot(snap) : snap,
+        });
+      } catch (err) {
+        return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+      }
+    }
+
+    const vantageTestMatch = /^\/api\/trace\/vantages\/([^/]+)\/test$/.exec(path);
+    if (vantageTestMatch && method === "POST") {
+      const id = decodeURIComponent(vantageTestMatch[1]);
+      const vantage = aggregator.getTraceVantages().find((v) => v.id === id);
+      if (!vantage) return json({ ok: false, error: "Vantage not found" }, 404);
+      const res = await testTraceVantage(vantage);
+      return json(res, res.ok ? 200 : 400);
+    }
+
+    const vantageIdMatch = /^\/api\/trace\/vantages\/([^/]+)$/.exec(path);
+    if (vantageIdMatch && method === "DELETE") {
+      const id = decodeURIComponent(vantageIdMatch[1]);
+      if (id === "local") {
+        return json({ ok: false, error: "Cannot delete built-in local vantage" }, 400);
+      }
+      const deleted = store.deleteTraceVantage(id);
+      const snap = aggregator.notifyOverrideChanged();
+      return json(
+        {
+          ok: deleted,
+          snapshot: isDemoParam(url) ? redactSnapshot(snap) : snap,
+        },
+        deleted ? 200 : 404,
+      );
     }
 
     if (path === "/api/devices/merge" && method === "POST") {
