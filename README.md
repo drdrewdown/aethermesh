@@ -58,3 +58,6 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7742
 ## Security Notes
 - Runtime state (`data/aethermesh.db`) and optional router credentials (`data/router.json`) are excluded by `.gitignore`.
 - No credentials, personal hostnames, real LAN/Tailnet IPs, or device MAC addresses are tracked in this repository.
+
+## License
+Licensed under the [MIT License](./LICENSE).
